@@ -9,9 +9,13 @@
 //     (1h/4h/24h); hold at most 3 coins in a confirmed short uptrend
 //     (price + fast EMA above slow EMA, 1h return positive). In a broad
 //     downtrend the book is mostly cash.
-//   * Exposure cap 30% of equity, inverse-vol weighted, halved when BTC
-//     1h is deeply negative. Fee-aware minimum rebalance delta grows with
-//     cumulative venue fees so churn can never burn the split.
+//   * Exposure cap 15% of equity, inverse-vol weighted, halved when BTC
+//     1h is deeply negative. Anti-churn (learned live in crypto-02 and
+//     stocks-01, where 30% exposure rebalanced every 5 minutes burned
+//     $198+ in venue fees and overexposed the book through async fills):
+//     the tick runs every 30 minutes and the fee-aware minimum rebalance
+//     delta has a hard $2,000 floor that also grows with equity and with
+//     cumulative venue fees, so rotation churn can never burn the split.
 //   * Order slicing: $600 slices, halving down to a $25 floor whenever
 //     the venue answers volume_cap, 1.1s between orders (venue rate and
 //     per-minute volume caps learned live in the sister race).
@@ -42,6 +46,13 @@ const PROFIT_LOCK = 0.0015;      // +0.15% split profit -> 2% stub
 const DD_STOP = -0.0035;         // -0.35% -> flatten + cooldown
 const SLICE_USD = 600, SLICE_FLOOR = 25, ORDER_DELAY_MS = 1100;
 const MAX_PICKS = 3;
+// Anti-churn rebalance floor: a position only trades when it is at least
+// this far from target. The floor is the max of a hard dollar minimum, a
+// share of equity, and a multiple of fees already paid — the more the
+// venue has charged, the less often the desk may rotate.
+const MIN_DELTA_FLOOR_USD = 2000;
+const MIN_DELTA_EQUITY_FRAC = 0.02;
+const MIN_DELTA_FEE_MULT = 10;
 
 // predicted.gg symbol -> Kraken pair (stablecoins EURC/PAXG excluded).
 const UNIVERSE = {
@@ -168,7 +179,7 @@ async function tick() {
   let cap = EXPOSURE_CAP;
   if (btc && btc.r1 < -0.01) cap /= 2;
   if (profitPct >= PROFIT_LOCK) { cap = 0.02; state.locked = true; }
-  const minDelta = Math.max(2000, 0.02 * equity, 10 * fees); // anti-churn
+  const minDelta = Math.max(MIN_DELTA_FLOOR_USD, MIN_DELTA_EQUITY_FRAC * equity, MIN_DELTA_FEE_MULT * fees);
 
   log(`equity=$${equity.toFixed(2)} profit=${(profitPct * 100).toFixed(3)}% fees=$${fees.toFixed(2)} ` +
       `exposure=$${exposure.toFixed(0)} cap=${(cap * 100).toFixed(0)}% minDelta=$${minDelta.toFixed(0)} ` +
@@ -211,9 +222,17 @@ async function tick() {
     const target = targets.get(symbol) || 0;
     if (value - target > minDelta) await placeSliced(symbol, 'sell', value - target);
   }
-  for (const [symbol, target] of targets) {
-    const value = held.get(symbol) || 0;
-    if (target - value > minDelta) await placeSliced(symbol, 'buy', target - value);
+  // Exposure guard: fills land asynchronously, so held value can sit above
+  // the cap even after sell orders are accepted (crypto-02 held ~61% of
+  // equity against a 30% cap this way). While actual exposure exceeds the
+  // cap, this tick is sell-only — never add buys on top of an overfull book.
+  if (exposure > cap * equity) {
+    log(`exposure guard: held $${exposure.toFixed(0)} > cap $${(cap * equity).toFixed(0)}, sell-only tick`);
+  } else {
+    for (const [symbol, target] of targets) {
+      const value = held.get(symbol) || 0;
+      if (target - value > minDelta) await placeSliced(symbol, 'buy', target - value);
+    }
   }
   saveState();
 }
