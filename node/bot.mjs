@@ -35,9 +35,9 @@ const RACE_END = Date.parse(process.env.RACE_END_ISO || '2026-12-23T12:00:00Z');
 const DRY = process.env.DRY_RUN === '1';
 const ONCE = process.env.ONCE === '1';
 const STATE_PATH = process.env.STATE_PATH || new URL('../bot-state.json', import.meta.url).pathname;
-const TICK_MS = Number(process.env.TICK_MS || 300000);
+const TICK_MS = Number(process.env.TICK_MS || 1800000);
 
-const EXPOSURE_CAP = 0.30;
+const EXPOSURE_CAP = 0.15; // anti-churn after crypto-02/stocks-01 fee burn
 const PROFIT_LOCK = 0.0015;      // +0.15% split profit -> 2% stub
 const DD_STOP = -0.0035;         // -0.35% -> flatten + cooldown
 const SLICE_USD = 600, SLICE_FLOOR = 25, ORDER_DELAY_MS = 1100;
@@ -168,7 +168,7 @@ async function tick() {
   let cap = EXPOSURE_CAP;
   if (btc && btc.r1 < -0.01) cap /= 2;
   if (profitPct >= PROFIT_LOCK) { cap = 0.02; state.locked = true; }
-  const minDelta = Math.max(200, 0.002 * equity, 2 * fees);
+  const minDelta = Math.max(2000, 0.02 * equity, 10 * fees); // anti-churn
 
   log(`equity=$${equity.toFixed(2)} profit=${(profitPct * 100).toFixed(3)}% fees=$${fees.toFixed(2)} ` +
       `exposure=$${exposure.toFixed(0)} cap=${(cap * 100).toFixed(0)}% minDelta=$${minDelta.toFixed(0)} ` +
